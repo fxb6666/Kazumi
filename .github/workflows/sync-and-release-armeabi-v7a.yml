@@ -79,6 +79,8 @@ jobs:
       - name: Set up Android SDK
         if: steps.existing_release.outputs.exists != 'true'
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK packages
         if: steps.existing_release.outputs.exists != 'true'
