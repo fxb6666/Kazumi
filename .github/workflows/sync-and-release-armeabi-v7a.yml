@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: sync-and-release
+  cancel-in-progress: false
+
 env:
   UPSTREAM_REPO: Predidit/Kazumi
   UPSTREAM_BRANCH: main
@@ -76,19 +80,20 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
+      - name: Install Android build packages
         if: steps.existing_release.outputs.exists != 'true'
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            build-tools;34.0.0
+        run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools"
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;34.0.0"
 
       - name: Set up Flutter
         if: steps.existing_release.outputs.exists != 'true'
         uses: subosito/flutter-action@v2.16.0
         with:
           channel: stable
+          cache: true
+          cache-key: flutter-${{ runner.os }}-stable
+          cache-path: ${{ runner.tool_cache }}/flutter
 
       - name: Install native build tools
         if: steps.existing_release.outputs.exists != 'true'
@@ -121,14 +126,25 @@ jobs:
         if: steps.existing_release.outputs.exists != 'true'
         working-directory: source
         run: |
-          flutter build apk \
-            --release \
-            --split-per-abi \
-            --target-platform android-arm \
-            --dart-define="DANDANAPI_APPID=$DANDANAPI_APPID" \
-            --dart-define="DANDANAPI_KEY=$DANDANAPI_KEY" \
-            --dart-define="KAZUMI_APPID=$KAZUMI_APPID" \
+          flutter clean
+          flutter pub get
+
+          build_args=(
+            --release
+            --split-per-abi
+            --target-platform android-arm
+            --dart-define="DANDANAPI_APPID=$DANDANAPI_APPID"
+            --dart-define="DANDANAPI_KEY=$DANDANAPI_KEY"
+            --dart-define="KAZUMI_APPID=$KAZUMI_APPID"
             --dart-define="KAZUMI_KEY=$KAZUMI_KEY"
+          )
+
+          if ! flutter build apk "${build_args[@]}"; then
+            echo "First build attempt failed; cleaning and retrying..."
+            flutter clean
+            flutter pub get
+            flutter build apk "${build_args[@]}"
+          fi
 
       - name: Prepare unsigned APK
         if: steps.existing_release.outputs.exists != 'true'
@@ -154,14 +170,29 @@ jobs:
 
       - name: Prepare signed release APK
         if: steps.existing_release.outputs.exists != 'true'
-        working-directory: source
         env:
           TAG_NAME: ${{ steps.upstream_release.outputs.tag }}
           SIGNED_FILE: ${{ steps.sign_app.outputs.signedReleaseFile }}
         run: |
-          test -f "$SIGNED_FILE"
-          cp "$SIGNED_FILE" \
-            "build/signed/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
+          set -euo pipefail
+
+          if [[ -z "${SIGNED_FILE:-}" ]]; then
+            echo "::error::Signer did not provide signedReleaseFile."
+            exit 1
+          fi
+
+          if [[ ! -f "$SIGNED_FILE" ]]; then
+            echo "::error::Signed APK not found: $SIGNED_FILE"
+            echo "Files in source/build/unsigned:"
+            find source/build/unsigned -maxdepth 2 -type f -print || true
+            exit 1
+          fi
+
+          dest="source/build/signed/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
+          mkdir -p source/build/signed
+          cp -- "$SIGNED_FILE" "$dest"
+          test -s "$dest"
+          echo "Prepared signed APK: $dest"
 
       - name: Publish fork release
         if: steps.existing_release.outputs.exists != 'true'
