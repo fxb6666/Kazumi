@@ -80,12 +80,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android build packages
+        if: steps.existing_release.outputs.exists != 'true'
         run: |
-          sdkmanager "platform-tools" "build-tools;34.0.0"
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools"
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;34.0.0"
 
       - name: Set up Flutter
         if: steps.existing_release.outputs.exists != 'true'
