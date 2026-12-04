@@ -81,12 +81,11 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        if: steps.existing_release.outputs.exists != 'true'
         uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            build-tools;34.0.0
+
+      - name: Install Android build packages
+        run: |
+          sdkmanager "platform-tools" "build-tools;34.0.0"
 
       - name: Set up Flutter
         if: steps.existing_release.outputs.exists != 'true'
