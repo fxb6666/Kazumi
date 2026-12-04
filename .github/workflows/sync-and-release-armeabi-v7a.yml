@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: sync-and-release
+  cancel-in-progress: false
+
 env:
   UPSTREAM_REPO: Predidit/Kazumi
   UPSTREAM_BRANCH: main
@@ -80,18 +84,18 @@ jobs:
         if: steps.existing_release.outputs.exists != 'true'
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
-
-      - name: Install Android SDK packages
-        if: steps.existing_release.outputs.exists != 'true'
-        run: |
-          sdkmanager --install "platform-tools" "build-tools;34.0.0"
+          packages: |
+            platform-tools
+            build-tools;34.0.0
 
       - name: Set up Flutter
         if: steps.existing_release.outputs.exists != 'true'
         uses: subosito/flutter-action@v2.16.0
         with:
           channel: stable
+          cache: true
+          cache-key: flutter-${{ runner.os }}-stable
+          cache-path: ${{ runner.tool_cache }}/flutter
 
       - name: Install native build tools
         if: steps.existing_release.outputs.exists != 'true'
@@ -124,14 +128,25 @@ jobs:
         if: steps.existing_release.outputs.exists != 'true'
         working-directory: source
         run: |
-          flutter build apk \
-            --release \
-            --split-per-abi \
-            --target-platform android-arm \
-            --dart-define="DANDANAPI_APPID=$DANDANAPI_APPID" \
-            --dart-define="DANDANAPI_KEY=$DANDANAPI_KEY" \
-            --dart-define="KAZUMI_APPID=$KAZUMI_APPID" \
+          flutter clean
+          flutter pub get
+
+          build_args=(
+            --release
+            --split-per-abi
+            --target-platform android-arm
+            --dart-define="DANDANAPI_APPID=$DANDANAPI_APPID"
+            --dart-define="DANDANAPI_KEY=$DANDANAPI_KEY"
+            --dart-define="KAZUMI_APPID=$KAZUMI_APPID"
             --dart-define="KAZUMI_KEY=$KAZUMI_KEY"
+          )
+
+          if ! flutter build apk "${build_args[@]}"; then
+            echo "First build attempt failed; cleaning and retrying..."
+            flutter clean
+            flutter pub get
+            flutter build apk "${build_args[@]}"
+          fi
 
       - name: Prepare unsigned APK
         if: steps.existing_release.outputs.exists != 'true'
@@ -143,50 +158,17 @@ jobs:
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
             "build/unsigned/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
 
-      - name: Sign APK with PKCS12 keystore
+      - name: Sign APK
         if: steps.existing_release.outputs.exists != 'true'
         id: sign_app
+        uses: filippoLeporati93/android-release-signer@v1
+        with:
+          releaseDirectory: source/build/unsigned
+          signingKeyBase64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          alias: ${{ secrets.KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
         env:
-          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          TAG_NAME: ${{ steps.upstream_release.outputs.tag }}
           BUILD_TOOLS_VERSION: "34.0.0"
-        run: |
-          set -euo pipefail
-
-          : "${SIGNING_KEY_BASE64:?Missing SIGNING_KEY_BASE64 secret}"
-          : "${KEY_ALIAS:?Missing KEY_ALIAS secret}"
-          : "${KEY_STORE_PASSWORD:?Missing KEY_STORE_PASSWORD secret}"
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          : "${SDK_ROOT:?Android SDK path is not set}"
-
-          KEYSTORE="source/build/unsigned/signingKey.p12"
-          APK="source/build/unsigned/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
-          SIGNED_APK="source/build/signed/Kazumi_android_${TAG_NAME}_armeabi-v7a-signed.apk"
-          APKSIGNER="${SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
-
-          test -x "$APKSIGNER"
-          test -f "$APK"
-
-          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "$KEYSTORE"
-          test -s "$KEYSTORE"
-
-          KEY_PASSWORD_VALUE="${KEY_PASSWORD:-$KEY_STORE_PASSWORD}"
-
-          "$APKSIGNER" sign \
-            --ks "$KEYSTORE" \
-            --ks-type PKCS12 \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:$KEY_STORE_PASSWORD" \
-            --key-pass "pass:$KEY_PASSWORD_VALUE" \
-            --out "$SIGNED_APK" \
-            "$APK"
-
-          "$APKSIGNER" verify --verbose "$SIGNED_APK"
-          echo "signedReleaseFile=$SIGNED_APK" >> "$GITHUB_OUTPUT"
 
       - name: Prepare signed release APK
         if: steps.existing_release.outputs.exists != 'true'
