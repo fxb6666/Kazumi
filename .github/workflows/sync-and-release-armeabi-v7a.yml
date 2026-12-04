@@ -1,0 +1,174 @@
+name: Sync upstream and release armeabi-v7a
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: Predidit/Kazumi
+  UPSTREAM_BRANCH: main
+  DANDANAPI_APPID: ${{ secrets.DANDANAPI_APPID }}
+  DANDANAPI_KEY: ${{ secrets.DANDANAPI_KEY }}
+  KAZUMI_APPID: ${{ secrets.KAZUMI_APPID }}
+  KAZUMI_KEY: ${{ secrets.KAZUMI_KEY }}
+
+jobs:
+  sync-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout fork default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Sync fork default branch with upstream
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream "${UPSTREAM_BRANCH}"
+          git fetch origin "${DEFAULT_BRANCH}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "${DEFAULT_BRANCH}" "origin/${DEFAULT_BRANCH}"
+          git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+          git push origin "HEAD:${DEFAULT_BRANCH}"
+
+      - name: Find latest upstream release
+        id: upstream_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)"
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "Could not determine the latest upstream release tag."
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Latest upstream release: $tag"
+
+      - name: Skip if fork release already exists
+        id: existing_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.upstream_release.outputs.tag }}
+        run: |
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Fork release $TAG_NAME already exists; skipping build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Java 21
+        if: steps.existing_release.outputs.exists != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        if: steps.existing_release.outputs.exists != 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            build-tools;34.0.0
+
+      - name: Set up Flutter
+        if: steps.existing_release.outputs.exists != 'true'
+        uses: subosito/flutter-action@v2.16.0
+        with:
+          channel: stable
+
+      - name: Install native build tools
+        if: steps.existing_release.outputs.exists != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++
+
+      - name: Checkout upstream release source
+        if: steps.existing_release.outputs.exists != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ steps.upstream_release.outputs.tag }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get upstream release commit
+        if: steps.existing_release.outputs.exists != 'true'
+        id: upstream_commit
+        working-directory: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Get Flutter dependencies
+        if: steps.existing_release.outputs.exists != 'true'
+        working-directory: source
+        run: flutter pub get
+
+      - name: Build armeabi-v7a APK
+        if: steps.existing_release.outputs.exists != 'true'
+        working-directory: source
+        run: |
+          flutter build apk \
+            --release \
+            --split-per-abi \
+            --target-platform android-arm \
+            --dart-define="DANDANAPI_APPID=$DANDANAPI_APPID" \
+            --dart-define="DANDANAPI_KEY=$DANDANAPI_KEY" \
+            --dart-define="KAZUMI_APPID=$KAZUMI_APPID" \
+            --dart-define="KAZUMI_KEY=$KAZUMI_KEY"
+
+      - name: Prepare unsigned APK
+        if: steps.existing_release.outputs.exists != 'true'
+        working-directory: source
+        env:
+          TAG_NAME: ${{ steps.upstream_release.outputs.tag }}
+        run: |
+          mkdir -p build/unsigned build/signed
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
+            "build/unsigned/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
+
+      - name: Sign APK
+        if: steps.existing_release.outputs.exists != 'true'
+        id: sign_app
+        uses: filippoLeporati93/android-release-signer@v1
+        with:
+          releaseDirectory: source/build/unsigned
+          signingKeyBase64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          alias: ${{ secrets.KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+        env:
+          BUILD_TOOLS_VERSION: "34.0.0"
+
+      - name: Prepare signed release APK
+        if: steps.existing_release.outputs.exists != 'true'
+        working-directory: source
+        env:
+          TAG_NAME: ${{ steps.upstream_release.outputs.tag }}
+          SIGNED_FILE: ${{ steps.sign_app.outputs.signedReleaseFile }}
+        run: |
+          test -f "$SIGNED_FILE"
+          cp "$SIGNED_FILE" \
+            "build/signed/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
+
+      - name: Publish fork release
+        if: steps.existing_release.outputs.exists != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.upstream_release.outputs.tag }}
+          target_commitish: ${{ steps.upstream_commit.outputs.sha }}
+          name: ${{ steps.upstream_release.outputs.tag }}
+          body: "Built from the Predidit/Kazumi ${{ steps.upstream_release.outputs.tag }} release. This fork publishes the armeabi-v7a APK."
+          files: source/build/signed/Kazumi_android_${{ steps.upstream_release.outputs.tag }}_armeabi-v7a.apk
