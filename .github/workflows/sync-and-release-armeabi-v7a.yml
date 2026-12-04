@@ -170,14 +170,29 @@ jobs:
 
       - name: Prepare signed release APK
         if: steps.existing_release.outputs.exists != 'true'
-        working-directory: source
         env:
           TAG_NAME: ${{ steps.upstream_release.outputs.tag }}
           SIGNED_FILE: ${{ steps.sign_app.outputs.signedReleaseFile }}
         run: |
-          test -f "$SIGNED_FILE"
-          cp "$SIGNED_FILE" \
-            "build/signed/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
+          set -euo pipefail
+
+          if [[ -z "${SIGNED_FILE:-}" ]]; then
+            echo "::error::Signer did not provide signedReleaseFile."
+            exit 1
+          fi
+
+          if [[ ! -f "$SIGNED_FILE" ]]; then
+            echo "::error::Signed APK not found: $SIGNED_FILE"
+            echo "Files in source/build/unsigned:"
+            find source/build/unsigned -maxdepth 2 -type f -print || true
+            exit 1
+          fi
+
+          dest="source/build/signed/Kazumi_android_${TAG_NAME}_armeabi-v7a.apk"
+          mkdir -p source/build/signed
+          cp -- "$SIGNED_FILE" "$dest"
+          test -s "$dest"
+          echo "Prepared signed APK: $dest"
 
       - name: Publish fork release
         if: steps.existing_release.outputs.exists != 'true'
