@@ -2,12 +2,11 @@ name: Sync upstream and release armeabi-v7a
 
 on:
   schedule:
-    - cron: "50 */6 * * *"
+    - cron: "50 */12 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
-  workflows: write
 
 concurrency:
   group: sync-and-release
@@ -31,6 +30,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
 
       - name: Sync fork default branch with upstream
         env:
@@ -50,7 +50,7 @@ jobs:
       - name: Find latest upstream release
         id: upstream_release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
           tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)"
           if [ -z "$tag" ] || [ "$tag" = "null" ]; then
@@ -90,11 +90,9 @@ jobs:
       - name: Set up Flutter
         if: steps.existing_release.outputs.exists != 'true'
         uses: subosito/flutter-action@v2.16.0
+        id: flutter-action
         with:
           channel: stable
-          cache: true
-          cache-key: flutter-${{ runner.os }}-stable
-          cache-path: ${{ runner.tool_cache }}/flutter
 
       - name: Install native build tools
         if: steps.existing_release.outputs.exists != 'true'
@@ -122,6 +120,11 @@ jobs:
         if: steps.existing_release.outputs.exists != 'true'
         working-directory: source
         run: flutter pub get
+
+      - name: Remove build id
+        if: steps.existing_release.outputs.exists != 'true'
+        working-directory: source
+        run: sed -i -e 's/-Wl,/-Wl,--build-id=none,/' "${{ steps.flutter-action.outputs.PUB-CACHE-PATH }}"/hosted/pub.dev/jni-*/src/CMakeLists.txt
 
       - name: Build armeabi-v7a APK
         if: steps.existing_release.outputs.exists != 'true'
